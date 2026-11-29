@@ -18,6 +18,7 @@
     </div>
   </div>
   <div class="spacer"></div>
+  <div class="seg">
   <div class="dd" id="ddRange">
     <button class="dd-btn" onclick="toggleDD('ddRange')">翻译范围：<b id="rangeLabel">全文</b></button>
     <div class="dd-menu">
@@ -37,13 +38,16 @@
     <button class="dd-btn" onclick="toggleDD('ddModel')">模型：<b id="modelLabel">本机</b></button>
     <div class="dd-menu" id="modelMenu"></div>
   </div>
+  </div>
   <div class="vsep"></div>
+  <div class="acts">
   <button id="btnRerun" class="ghost hide" onclick="rerunCurrent()" title="按当前模型与术语库重新解析并翻译"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span class="btn-label">重新翻译</span></button>
   <button id="btnSearch" class="ghost" title="跨文献检索"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="btn-label">检索</span></button>
   <button id="btnImage" class="ghost" title="图片翻译"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg><span class="btn-label">图片翻译</span></button>
   <button id="btnTerms" class="ghost" title="术语库"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5h9a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M20 5v14"/></svg><span class="btn-label">术语库</span></button>
   <button id="btnNotes" class="ghost" title="历史笔记"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v6h6"/></svg><span class="btn-label">历史笔记</span></button>
   <button id="btnPick" class="primary"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/></svg><span class="btn-label">选择 PDF</span></button>
+  </div>
   <input type="file" id="file" accept="application/pdf" hidden>
 </header>
 <div id="bar"><i></i></div>
@@ -56,8 +60,15 @@
   <div class="split" data-side="left" title="拖动调整章节栏宽度"></div>
   <div class="col center" id="center">
     <div class="empty" id="empty">
-      选一篇英文论文 PDF 开始<br>
-      <span style="font-size:12.5px">解析 → 翻译 → 要素抽取 → 笔记，全部在本机完成</span>
+      <svg class="empty-ico" width="44" height="44" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>
+        <path d="M14 3v5h5"/><path d="M8.5 13h7"/><path d="M8.5 16.5h4.5"/>
+      </svg>
+      <h2>选一篇论文开始精读</h2>
+      <p>解析 → 翻译 → 要素抽取 → 笔记，全程在本机完成</p>
+      <button class="primary" onclick="document.getElementById('file').click()">选择 PDF</button>
+      <div class="empty-hints">也可以把 PDF 拖进窗口，或 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴截图翻译</div>
     </div>
   </div>
   <div class="split" data-side="right" title="拖动调整右栏宽度"></div>
@@ -236,18 +247,60 @@ async function health(){
 
 /* ---------- 选文件 ---------- */
 $('#btnPick').onclick = () => $('#file').click();
-$('#file').onchange = async e => {
-  const f = e.target.files[0]; if(!f) return;
+// 主按钮的原始内容（带图标），上传完要还原成它，不能只改 textContent
+const PICK_BTN_HTML = $('#btnPick').innerHTML;
+
+async function uploadPdf(f){
+  if(!f) return;
+  if(!/\.pdf$/i.test(f.name)) return toast('只支持 PDF 文件');
   currentFile = f;
-  $('#btnPick').disabled = true; $('#btnPick').textContent = '上传中…';
+  const btn = $('#btnPick');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="btn-label">上传中…</span>';
   try{
     const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name), {method:'POST', body:f});
     const j = await r.json();
     if(j.error) throw new Error(j.error);
     await start(j.path);
-  }catch(err){ toast('上传失败：' + err.message, 3500); }
-  finally{ $('#btnPick').disabled=false; $('#btnPick').textContent='选择 PDF'; }
+  }catch(err){
+    toast('上传失败：' + err.message, 3500);
+  }finally{
+    btn.disabled = false;
+    btn.innerHTML = PICK_BTN_HTML;
+  }
+}
+
+$('#file').onchange = e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';          // 允许重复选同一个文件
+  uploadPdf(f);
 };
+
+// 拖 PDF 到窗口任意位置即可导入
+(function initDrop(){
+  let depth = 0;
+  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', e => {
+    if(!hasFiles(e)) return;
+    e.preventDefault();
+    depth += 1;
+    document.body.classList.add('dropping');
+  });
+  window.addEventListener('dragover', e => { if(hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', e => {
+    if(!hasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if(depth === 0) document.body.classList.remove('dropping');
+  });
+  window.addEventListener('drop', e => {
+    if(!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    document.body.classList.remove('dropping');
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if(f) uploadPdf(f);
+  });
+})();
 
 async function start(path, force=false){
   const kinds = kindsFor(RANGE);
@@ -351,7 +404,8 @@ function renderToc(t){
     it.dataset.idx = i;
     it.append(el('span','k', KIND_CN[s.kind] || s.kind));
     it.append(el('span','t', s.title));
-    it.append(el('span','n', done ? '已译' : `未译 · ${s.chars}字`));
+    it.append(el('span','st' + (done ? ' on' : ''), ''));
+    it.title = `${s.title} · ${s.chars} 字 · ${done ? '已译' : '未译'}`;
     it.onclick = () => {
       document.querySelectorAll('.toc-item').forEach(x=>x.classList.remove('active'));
       it.classList.add('active');
