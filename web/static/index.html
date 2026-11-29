@@ -121,12 +121,17 @@ const RANGE_LABEL = {all:'全文', core:'摘要+方法+实验', abstract:'仅摘
 const PARSE_LABEL = {auto:'快速', mineru:'精细'};
 
 function toggleDD(id){
+  if(id === 'ddType') renderTypoMenu();
   const d = document.getElementById(id);
   document.querySelectorAll('.dd').forEach(x => { if(x !== d) x.classList.remove('open'); });
   d.classList.toggle('open');
 }
 function closeDD(){ document.querySelectorAll('.dd').forEach(x => x.classList.remove('open')); }
-document.addEventListener('click', e => { if(!e.target.closest('.dd')) closeDD(); });
+document.addEventListener('click', e => {
+  // 目标已被重绘替换掉（isConnected=false）时不算点到外面
+  if(!e.target.isConnected) return;
+  if(!e.target.closest('.dd')) closeDD();
+});
 
 /* ---------- 字号与行距 ---------- */
 const TYPO_DEFAULT = { size: 15, lh: 1.95 };
@@ -140,12 +145,15 @@ function applyTypo(){
   const lb = document.getElementById('typoLabel');
   if(lb) lb.textContent = TYPO.size + 'px';
   localStorage.setItem('pr_typo', JSON.stringify(TYPO));
-  renderTypoMenu();
+  refreshTypoMenu();
 }
 
+// 面板只建一次，之后原地更新数字和高亮。
+// 之前每次调整都重建 innerHTML，点中的按钮被换掉，
+// 冒泡到 document 时 e.target 已脱离文档，判定"点在外面"就把面板关了。
 function renderTypoMenu(){
   const box = document.getElementById('typoMenu');
-  if(!box) return;
+  if(!box || box.dataset.built) return;
   const lhPresets = [['紧凑', 1.65], ['标准', 1.95], ['宽松', 2.2]];
   box.innerHTML = `
     <div class="typo-block">
@@ -160,13 +168,30 @@ function renderTypoMenu(){
       <div class="typo-label">行距</div>
       <div class="typo-row">
         ${lhPresets.map(([n, v]) => `<button class="typo-chip${Math.abs(TYPO.lh - v) < 0.02 ? ' sel' : ''}"
-          onclick="setTypo('lh', ${v})">${n}</button>`).join('')}
+          data-lh="${v}" onclick="setTypo('lh', ${v})">${n}</button>`).join('')}
       </div>
     </div>
     <div class="typo-foot">
-      <span class="typo-preview" style="font-size:${TYPO.size}px;line-height:${TYPO.lh}">正文预览 Aa</span>
+      <span class="typo-preview">正文预览 Aa</span>
       <button onclick="resetTypo()">恢复默认</button>
     </div>`;
+  box.dataset.built = '1';
+  refreshTypoMenu();
+}
+
+function refreshTypoMenu(){
+  const box = document.getElementById('typoMenu');
+  if(!box) return;
+  const val = box.querySelector('.typo-val');
+  if(val) val.textContent = TYPO.size + 'px';
+  box.querySelectorAll('.typo-chip').forEach(b => {
+    b.classList.toggle('sel', Math.abs(TYPO.lh - Number(b.dataset.lh)) < 0.02);
+  });
+  const pv = box.querySelector('.typo-preview');
+  if(pv){
+    pv.style.fontSize = TYPO.size + 'px';
+    pv.style.lineHeight = TYPO.lh;
+  }
 }
 
 function stepTypo(delta){
