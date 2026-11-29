@@ -478,8 +478,11 @@ function renderRead(t, streaming){
     const paraBlock = (p) => `
       <div class="para">
         <div class="pno">第 <b>${p.page}</b> 页${p.cached ? '<span class="cached">缓存</span>' : ''}${
-          p.aligned === false ? '<span style="color:var(--warn)"> · 未按段对齐</span>' : ''}<button
-          class="mark-btn" onclick="markProgress(${i}, ${p.page})" title="把阅读进度记到这一段">更新进度</button></div>
+          p.aligned === false ? '<span style="color:var(--warn)"> · 未按段对齐</span>' : ''}<button class="mark-btn" onclick="markProgress(${i}, ${p.page})"
+          title="把阅读进度记到这一段，下次打开直接跳这里">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2.4" stroke-linecap="round"><path d="M5 12h13"/><path d="m12 5 7 7-7 7"/></svg>
+          记到这里</button></div>
         <div class="src">${escapeHtml(p.source)}</div>
         ${p.translation ? `<div class="dst">${escapeHtml(p.translation)}</div>` : ''}
       </div>`;
@@ -1049,12 +1052,19 @@ async function setDifficulty(level, nid){
   const r = await api('/api/note/' + id + '/difficulty', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({level})});
   if(r.error) return toast(r.error);
-  if(task && task.note_id === id){
+  const same = task && String(task.note_id) === String(id);
+  if(same){
     task.difficulty = level;
     task.difficulty_note = level ? '用户手动标注' : '';
-    renderRead(task, false);
   }
   $('#mask').classList.remove('show');
+  if(nid){
+    await renderNotesModal();            // 从历史笔记里改的：刷新列表
+  }else if(same){
+    // 直接换掉标题旁那个徽章，避免整页重绘
+    const badge = document.querySelector('.paper-title .diff-badge');
+    if(badge) badge.outerHTML = difficultyBadge(level, task.difficulty_note);
+  }
   toast(level ? `已标为 ${level} · ${DIFF_LABELS[level]}` : '已清除难度标注');
 }
 
@@ -1079,27 +1089,44 @@ function jumpToProgress(){
 }
 
 /* ---------- 打卡日历 ---------- */
-const CAL_LEVELS = [0, 1, 2, 3, 5];   // 次数阈值
+let CAL = { data: null, view: 'year', month: '' };
 
 async function openCalendar(){
+  document.querySelector('.modal').classList.add('cal');   // 日历需要更高的弹窗
   $('#modalTitle').textContent = '打卡日历';
   $('#modalBody').innerHTML = '<div style="color:var(--muted);padding:20px 0">加载中…</div>';
   $('#mask').classList.add('show');
-  const d = await api('/api/checkin?weeks=52');
-  renderCalendar(d || {});
+  CAL.data = (await api('/api/checkin?weeks=53')) || {};
+  CAL.month = (CAL.data.end || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  if(location.search.includes('cal=month')) CAL.view = 'month';   // 支持 /?cal=month 直达月视图
+  renderCalendar();
 }
 
-function renderCalendar(d){
-  const days = d.days || {};
-  const st = d.stats || {};
-  const start = new Date((d.start || new Date().toISOString().slice(0, 10)) + 'T00:00:00');
-  const end = new Date((d.end || new Date().toISOString().slice(0, 10)) + 'T00:00:00');
-  const todayIso = end.toISOString().slice(0, 10);
+function calSwitchView(v){ CAL.view = v; renderCalendar(); }
 
-  // 从起始日所在周的周一开始，按列（周）铺
+function calShiftMonth(delta){
+  const [y, m] = CAL.month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  CAL.month = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  renderCalendar();
+}
+
+async function calSync(){
+  const r = await api('/api/checkin/sync', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: '{}'});
+  toast(`已从历史笔记补录 ${(r && r.added) || 0} 条记录`);
+  CAL.data = (await api('/api/checkin?weeks=53')) || {};
+  renderCalendar();
+}
+
+const CAL_LEVEL = n => (!n ? 0 : n >= 5 ? 4 : n >= 3 ? 3 : n >= 2 ? 2 : 1);
+
+function calYearGrid(){
+  const days = CAL.data.days || {};
+  const end = new Date((CAL.data.end || new Date().toISOString().slice(0, 10)) + 'T00:00:00');
+  const start = new Date((CAL.data.start || CAL.data.end) + 'T00:00:00');
   const cursor = new Date(start);
-  const shift = (cursor.getDay() + 6) % 7;   // 周一=0
-  cursor.setDate(cursor.getDate() - shift);
+  cursor.setDate(cursor.getDate() - ((cursor.getDay() + 6) % 7));   // 回到周一
 
   const cols = [];
   const months = [];
@@ -1111,30 +1138,21 @@ function renderCalendar(d){
       col.push({ iso, date: new Date(cursor), info: days[iso] || null });
       cursor.setDate(cursor.getDate() + 1);
     }
-    const firstOfCol = col[0].date;
-    if(firstOfCol.getMonth() !== lastMonth){
-      lastMonth = firstOfCol.getMonth();
+    if(col[0].date.getMonth() !== lastMonth){
+      lastMonth = col[0].date.getMonth();
       months.push({ col: cols.length, label: (lastMonth + 1) + '月' });
     }
     cols.push(col);
   }
 
-  const levelOf = n => {
-    if(!n) return 0;
-    if(n >= 5) return 4;
-    if(n >= 3) return 3;
-    if(n >= 2) return 2;
-    return 1;
-  };
-
+  const todayIso = end.toISOString().slice(0, 10);
   const cells = cols.map(col => col.map(c => {
-    const lv = levelOf(c.info ? c.info.count : 0);
+    const lv = CAL_LEVEL(c.info ? c.info.count : 0);
     const tip = c.info
       ? `${c.iso} · 阅读 ${c.info.count} 次 · ${(c.info.papers || []).join('、')}`
       : `${c.iso} · 没有记录`;
     return `<div class="cal-cell l${lv}${c.iso === todayIso ? ' today' : ''}"
-      data-day="${c.iso}" title="${escapeHtml(tip)}"
-      onclick="showDayDetail('${c.iso}')"></div>`;
+      title="${escapeHtml(tip)}" onclick="showDayDetail('${c.iso}')"></div>`;
   }).join('')).join('');
 
   const monthRow = cols.map((_, i) => {
@@ -1142,14 +1160,7 @@ function renderCalendar(d){
     return `<div class="cal-month">${m ? m.label : ''}</div>`;
   }).join('');
 
-  $('#modalBody').innerHTML = `
-    <div class="cal-stats">
-      <div class="cal-stat"><b>${st.streak || 0}</b><span>连续打卡</span></div>
-      <div class="cal-stat"><b>${st.month_days || 0}</b><span>本月天数</span></div>
-      <div class="cal-stat"><b>${st.total_days || 0}</b><span>累计天数</span></div>
-      <div class="cal-stat"><b>${st.papers || 0}</b><span>读过论文</span></div>
-    </div>
-    <div class="cal-wrap">
+  return `<div class="cal-wrap">
       <div class="cal-weekdays">
         <span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span>日</span>
       </div>
@@ -1161,16 +1172,75 @@ function renderCalendar(d){
     <div class="cal-legend">
       <span>少</span><i class="cal-cell l0"></i><i class="cal-cell l1"></i>
       <i class="cal-cell l2"></i><i class="cal-cell l3"></i><i class="cal-cell l4"></i><span>多</span>
-    </div>
-    <div id="calDetail" class="cal-detail">点某一天看当天读了什么</div>
-    <div style="margin-top:14px;color:var(--dim);font-size:12px">
-      进度记录来自正文每段的「更新进度」按钮；同一天多次阅读只算一次打卡。
     </div>`;
-  window.__CAL_DAYS = days;
+}
+
+function calMonthGrid(){
+  const days = CAL.data.days || {};
+  const [y, m] = CAL.month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1);
+  const pad = (first.getDay() + 6) % 7;          // 周一开头
+  const total = new Date(y, m, 0).getDate();
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  let cells = '';
+  for(let i = 0; i < pad; i++) cells += '<div class="mcell blank"></div>';
+  let marked = 0;
+  for(let d = 1; d <= total; d++){
+    const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const info = days[iso];
+    if(info) marked += 1;
+    const lv = CAL_LEVEL(info ? info.count : 0);
+    const tip = info ? `${iso} · 阅读 ${info.count} 次` : `${iso} · 没有记录`;
+    cells += `<div class="mcell l${lv}${iso === todayIso ? ' today' : ''}"
+      title="${escapeHtml(tip)}" onclick="showDayDetail('${iso}')">
+      <span class="dnum">${d}</span>
+      ${info ? `<span class="dcnt">${info.count}</span>` : ''}
+    </div>`;
+  }
+
+  return `<div class="mcal-head">
+      <button onclick="calShiftMonth(-1)" title="上个月">‹</button>
+      <b>${y} 年 ${m} 月</b>
+      <span style="flex:1"></span>
+      <span class="mcal-sum">本月打卡 ${marked} 天</span>
+      <button onclick="calShiftMonth(1)" title="下个月">›</button>
+    </div>
+    <div class="mgrid-head">${['一','二','三','四','五','六','日']
+      .map(x => `<div>${x}</div>`).join('')}</div>
+    <div class="mgrid">${cells}</div>`;
+}
+
+function renderCalendar(){
+  const d = CAL.data || {};
+  const st = d.stats || {};
+  const body = CAL.view === 'year' ? calYearGrid() : calMonthGrid();
+  $('#modalBody').innerHTML = `
+    <div class="cal-bar">
+      <div class="seg cal-seg">
+        <button class="${CAL.view === 'year' ? 'on' : ''}" onclick="calSwitchView('year')">年视图</button>
+        <button class="${CAL.view === 'month' ? 'on' : ''}" onclick="calSwitchView('month')">月视图</button>
+      </div>
+      <span style="flex:1"></span>
+      <button onclick="calSync()" title="把历史笔记补录成打卡记录">同步历史笔记</button>
+    </div>
+    <div class="cal-stats">
+      <div class="cal-stat"><b>${st.streak || 0}</b><span>当前连续</span></div>
+      <div class="cal-stat"><b>${st.longest || 0}</b><span>最长连续</span></div>
+      <div class="cal-stat"><b>${st.month_days || 0}</b><span>本月天数</span></div>
+      <div class="cal-stat"><b>${st.total_days || 0}</b><span>累计天数</span></div>
+      <div class="cal-stat"><b>${st.papers || 0}</b><span>读过论文</span></div>
+      <div class="cal-stat"><b>${st.records || 0}</b><span>记录次数</span></div>
+    </div>
+    ${body}
+    <div id="calDetail" class="cal-detail">点某一天，看当天读了什么</div>
+    <div style="margin-top:12px;color:var(--dim);font-size:12px;line-height:1.8">
+      进度来自正文每段的「记到这里」按钮；历史笔记会在启动时自动补录，同一天多次阅读只算一次打卡。
+    </div>`;
 }
 
 function showDayDetail(iso){
-  const info = (window.__CAL_DAYS || {})[iso];
+  const info = ((CAL.data || {}).days || {})[iso];
   const box = document.getElementById('calDetail');
   if(!box) return;
   if(!info){
@@ -1571,6 +1641,7 @@ async function openPaperSnapshot(noteId){
 
 function closeModal(){
   $('#mask').classList.remove('show');
+  document.querySelector('.modal').classList.remove('cal');
   document.onpaste = null;  // 关掉弹窗后不该再拦粘贴
 }
 $('#modalClose').onclick = closeModal;

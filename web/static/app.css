@@ -758,7 +758,7 @@ details.pages img {
 }
 .modal-h h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .modal-h .spacer { flex: 1; }
-.modal-b { padding: 18px 20px; overflow: auto; }
+.modal-b { padding: 18px 20px; overflow: auto; min-height: 0; }
 
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th, td {
@@ -1188,8 +1188,8 @@ body.dropping::after {
 /* ---------------- 打卡日历 ---------------- */
 .cal-stats { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
 .cal-stat {
-  flex: 1 1 120px;
-  padding: 12px 14px;
+  flex: 1 1 108px;
+  padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-2);
@@ -1197,7 +1197,7 @@ body.dropping::after {
   flex-direction: column;
   gap: 2px;
 }
-.cal-stat b { font-size: 22px; font-family: var(--font-mono); color: var(--text); line-height: 1.2; }
+.cal-stat b { font-size: 19px; font-family: var(--font-mono); color: var(--text); line-height: 1.2; }
 .cal-stat span { font-size: 11.5px; color: var(--dim); }
 
 .cal-wrap { display: flex; gap: 10px; align-items: flex-start; }
@@ -1273,3 +1273,93 @@ body.dropping::after {
 .search-hit:hover { background: var(--surface-2); }
 .search-hit .hit-open { color: var(--primary); margin-left: 8px; opacity: 0; transition: opacity 150ms ease-out; }
 .search-hit:hover .hit-open { opacity: 1; }
+
+/* 日历：视图切换与月视图 */
+.cal-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+.cal-seg { padding: 3px; }
+.cal-seg button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  font-size: 12px;
+}
+.cal-seg button.on {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.mcal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.mcal-head b { font-size: 13.5px; font-family: var(--font-mono); color: var(--text); }
+.mcal-head button {
+  width: 26px; height: 26px; padding: 0;
+  justify-content: center; font-size: 15px; line-height: 1;
+}
+.mcal-sum { font-size: 11.5px; color: var(--dim); font-family: var(--font-mono); }
+
+.mgrid-head {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  color: var(--dim);
+  text-align: center;
+}
+.mgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.mcell {
+  position: relative;
+  aspect-ratio: 1 / 0.6;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 150ms ease-out, transform 120ms ease-out;
+}
+.mcell:hover { border-color: var(--primary); transform: translateY(-1px); }
+.mcell.blank { background: transparent; border-color: transparent; cursor: default; }
+.mcell .dnum { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+.mcell .dcnt {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: rgba(255, 255, 255, 0.72);
+}
+.mcell.l1 { background: #14532d; border-color: #1c6b3a; }
+.mcell.l2 { background: #166534; border-color: #1f7f42; }
+.mcell.l3 { background: #22a35a; border-color: #2bb96a; }
+.mcell.l4 { background: var(--cta); border-color: var(--cta); }
+.mcell.l3 .dnum, .mcell.l4 .dnum { color: #06240f; font-weight: 600; }
+.mcell.l3 .dcnt, .mcell.l4 .dcnt { color: rgba(0, 0, 0, 0.55); }
+.mcell.today { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+/* 进度按钮：从"小字"改成看得见的按钮 */
+.mark-btn {
+  height: 21px;
+  padding: 0 8px;
+  margin-left: 8px;
+  gap: 4px;
+  font-size: 11px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-line);
+  color: var(--primary);
+  opacity: 1;
+}
+.mark-btn:hover { background: rgba(96, 165, 250, 0.24); border-color: var(--primary); }
+.mark-btn svg { flex: none; }
+
+/* 日历弹窗：更高更宽，让月视图一屏放得下 */
+.modal.cal { max-height: 92vh; width: min(1040px, 94vw); }
+.modal.cal .modal-b { padding: 16px 20px 18px; }
+.modal.cal .cal-stat { padding: 8px 11px; }
+.modal.cal .cal-stat b { font-size: 18px; }
+.modal.cal .mcell { aspect-ratio: 1 / 0.5; }

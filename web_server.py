@@ -399,10 +399,14 @@ def _task_from_snapshot(snap: dict) -> str:
     tid = uuid.uuid4().hex[:12]
     # 读一次笔记表，确保正文与批注是用户最新编辑过的版本
     note_md = snap.get("note_md") or ""
+    diff_level, diff_reason = 0, ""
     if snap.get("note_id"):
         row = note.load(int(snap["note_id"]))
-        if row and row.get("note_md") is not None:
-            note_md = row["note_md"]
+        if row:
+            if row.get("note_md") is not None:
+                note_md = row["note_md"]
+            diff_level = int(row.get("difficulty") or 0)
+            diff_reason = row.get("difficulty_note") or ""
     cur_terms = cache.terms_version()
     cur_model = llm.model_name()
     snap_terms = snap.get("snapshot_terms_ver") or ""
@@ -430,6 +434,12 @@ def _task_from_snapshot(snap: dict) -> str:
             "summary": snap.get("summary") or "",
             "note_md": note_md,
             "note_id": snap.get("note_id"),
+            "difficulty": diff_level,
+            "difficulty_note": diff_reason,
+            "progress_read": note.latest_progress(
+                int(snap["note_id"]) if snap.get("note_id") else None,
+                snap.get("pdf") or "",
+            ),
             "timings": snap.get("timings") or {},
             "error": "",
             "started": datetime.now().strftime("%H:%M:%S"),
@@ -885,6 +895,11 @@ class Handler(BaseHTTPRequestHandler):
             elif nid:
                 row = note.latest_progress(int(nid))
             self._json({"progress": row or None})
+            return
+
+        if path == "/api/checkin/sync":
+            n = note.backfill_reading_log()
+            self._json({"ok": True, "added": n})
             return
 
         if path == "/api/checkin":
@@ -1673,6 +1688,8 @@ def main() -> int:
 
     # 启动时清一次上传缓存（超过 7 天或超过 120 个的旧文件）
     threading.Thread(target=_prune_uploads, daemon=True).start()
+    # 把历史笔记补录成阅读记录，日历才能显示以前读过的论文
+    threading.Thread(target=note.backfill_reading_log, daemon=True).start()
 
     srv = ThreadingHTTPServer((host, args.port), Handler)
     print(f"界面已启动：http://127.0.0.1:{args.port}")

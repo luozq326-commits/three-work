@@ -577,6 +577,35 @@ def latest_progress(note_id: int | None = None, paper_path: str = "") -> dict | 
     return None
 
 
+def backfill_reading_log() -> int:
+    """把历史笔记补录成阅读记录，让日历能显示以前读过的论文。
+
+    幂等：某条笔记只要已有记录就不再补。percent 记 1.0 表示"整篇读完了"。
+    """
+    with _conn() as conn:
+        rows = conn.execute(
+            """SELECT n.id, n.paper_path, n.title, n.created_at
+               FROM note n
+               WHERE NOT EXISTS (SELECT 1 FROM reading_log r WHERE r.note_id = n.id)"""
+        ).fetchall()
+        n = 0
+        for r in rows:
+            conn.execute(
+                """INSERT INTO reading_log
+                   (note_id, paper_path, title, section_idx, section_title, page, percent, created_at)
+                   VALUES (?, ?, ?, 0, ?, 0, 1.0, ?)""",
+                (
+                    r["id"],
+                    r["paper_path"] or "",
+                    r["title"] or "",
+                    "历史笔记",
+                    r["created_at"] or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                ),
+            )
+            n += 1
+        return n
+
+
 def checkin_stats(weeks: int = 26) -> dict:
     """打卡日历数据：按天聚合阅读次数，附带连续天数等统计。
 
@@ -616,6 +645,16 @@ def checkin_stats(weeks: int = 26) -> dict:
 
     month_prefix = today.strftime("%Y-%m")
     month_days = sum(1 for d in days if d.startswith(month_prefix))
+
+    # 最长连续：把所有有记录的日期排序后数最长连段
+    longest = 0
+    run = 0
+    prev_day = None
+    for d in sorted(days):
+        cur = date.fromisoformat(d)
+        run = run + 1 if prev_day and (cur - prev_day).days == 1 else 1
+        longest = max(longest, run)
+        prev_day = cur
     papers = set()
     with _conn() as conn:
         for r in conn.execute("SELECT DISTINCT paper_path FROM reading_log"):
@@ -628,8 +667,10 @@ def checkin_stats(weeks: int = 26) -> dict:
         "end": today.isoformat(),
         "stats": {
             "streak": streak,
+            "longest": longest,
             "month_days": month_days,
             "total_days": len(days),
             "papers": len(papers),
+            "records": sum(v["count"] for v in days.values()),
         },
     }
