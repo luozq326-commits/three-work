@@ -123,6 +123,44 @@ def _decode_cmd(data: bytes) -> str:
     return data.decode("utf-8", "ignore")
 
 
+DIFFICULTY_LABELS = {1: "入门", 2: "偏易", 3: "中等", 4: "偏难", 5: "很难"}
+
+_DIFFICULTY_SYSTEM = (
+    "你是学术论文的难度评估助手。根据论文标题、摘要和方法要点，给出 1~5 的阅读难度，"
+    "评判依据是「读者需要具备多少前置知识才能读懂」：\n"
+    "1=入门（科普级，无需专业背景）\n"
+    "2=偏易（只需本科基础课）\n"
+    "3=中等（需要该方向的基础概念）\n"
+    "4=偏难（需要熟悉该子领域的常用方法与符号）\n"
+    "5=很难（需要深厚的领域积累，或数学推导密集）\n"
+    "只输出 JSON：{\"level\": 1-5, \"reason\": \"20 字以内说明为什么\"}"
+)
+
+
+def _rate_difficulty(title: str, abstract: str, method: str = "") -> tuple[int, str]:
+    """让模型给一个难度分。失败就返回 0（未评），不阻塞主流程。"""
+    text = (abstract or "")[:1800]
+    if not text.strip():
+        return 0, ""
+    try:
+        data = llm.chat_json(
+            [
+                {"role": "system", "content": _DIFFICULTY_SYSTEM},
+                {
+                    "role": "user",
+                    "content": f"标题：{title or '未知'}\n\n摘要：{text}\n\n方法要点：{(method or '')[:600]}",
+                },
+            ],
+            timeout=60,
+            max_tokens=200,
+        )
+        level = int(data.get("level") or 0)
+        level = max(1, min(5, level)) if level else 0
+        return level, str(data.get("reason") or "")[:60]
+    except Exception:
+        return 0, ""
+
+
 def _prune_uploads(keep_days: int = 7, keep_files: int = 120) -> int:
     """清理上传目录里没人再用的临时文件。
 
@@ -600,13 +638,30 @@ def _run_task(tid: str, pdf_path: str, kinds: list[str], title: str = "", backen
             title or os.path.basename(pdf_path),
             context=summarize.build_context(paper.sections, 5000),
         )
+        # 难度标注：AI 先给一版，用户可以在界面上改
+        # 摘要优先取 abstract 章节，取不到就用正文开头；方法取要素里的 method
+        abs_text = ""
+        for _sec in paper.sections:
+            if getattr(_sec, "kind", "") == "abstract" and (_sec.text or "").strip():
+                abs_text = _sec.text
+                break
+        if not abs_text.strip():
+            abs_text = summarize.build_context(paper.sections, 1500)
+        _m = el.data.get("method")
+        method_text = " ".join(_m) if isinstance(_m, list) else str(_m or "")
+        diff_level, diff_reason = _rate_difficulty(
+            title or os.path.basename(pdf_path), abs_text, method_text
+        )
         nid = note.save(
             pdf_path,
             title or os.path.basename(pdf_path),
             md,
             el,
             term_rate=sum(rates) / len(rates) if rates else 1.0,
+            difficulty=diff_level,
+            difficulty_note=diff_reason,
         )
+        _update(tid, difficulty=diff_level, difficulty_note=diff_reason, note_id=nid)
         try:
             search.index_note(nid, title or os.path.basename(pdf_path), md)
         except Exception:
@@ -814,6 +869,31 @@ class Handler(BaseHTTPRequestHandler):
                     "tasks": rows[-20:],
                 }
             )
+            return
+
+        if path == "/api/progress":
+            qs = parse_qs(u.query)
+            nid = qs.get("note_id", [""])[0]
+            tid = qs.get("task_id", [""])[0]
+            row = None
+            if tid:
+                with TASK_LOCK:
+                    t = TASKS.get(tid) or {}
+                row = t.get("progress_read")
+                if not row:
+                    row = note.latest_progress(t.get("note_id"), t.get("pdf") or "")
+            elif nid:
+                row = note.latest_progress(int(nid))
+            self._json({"progress": row or None})
+            return
+
+        if path == "/api/checkin":
+            qs = parse_qs(u.query)
+            try:
+                weeks = max(4, min(53, int(qs.get("weeks", ["26"])[0])))
+            except ValueError:
+                weeks = 26
+            self._json(note.checkin_stats(weeks))
             return
 
         if path == "/api/notes":
@@ -1101,6 +1181,62 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # 改笔记正文或批注
+        # 难度标注：用户手动改（AI 给的只是初值）
+        m = re.match(r"^/api/note/(\d+)/difficulty$", path)
+        if m:
+            nid = int(m.group(1))
+            data = self._body()
+            level = int(data.get("level") or 0)
+            reason = str(data.get("reason") or "").strip()
+            if level and not reason:
+                reason = "用户手动标注"
+            ok = note.set_difficulty(nid, level, reason)
+            # 任务里也同步一份，界面不用刷新就能看到
+            with TASK_LOCK:
+                for t in TASKS.values():
+                    if t.get("note_id") == nid:
+                        t["difficulty"] = max(0, min(5, level))
+                        t["difficulty_note"] = reason
+            self._json({"ok": ok, "level": max(0, min(5, level))})
+            return
+
+        # 阅读进度：记到某一节某一段
+        if path == "/api/progress":
+            data = self._body()
+            tid = data.get("task_id") or LAST_TASK_ID or ""
+            with TASK_LOCK:
+                t = json.loads(json.dumps(TASKS.get(tid) or {})) if tid else {}
+            if not t:
+                self._json({"error": "没有打开的论文"}, 400)
+                return
+            secs = t.get("sections") or []
+            idx = int(data.get("section_idx") or 0)
+            idx = max(0, min(idx, max(0, len(secs) - 1)))
+            sec = secs[idx] if secs else {}
+            percent = float(data.get("percent") or 0)
+            if not percent and secs:
+                percent = (idx + 1) / len(secs)
+            rid = note.log_progress(
+                t.get("note_id"),
+                t.get("pdf") or "",
+                t.get("title") or "",
+                idx,
+                sec.get("title") or "",
+                int(data.get("page") or sec.get("page") or 0),
+                percent,
+            )
+            with TASK_LOCK:
+                if tid in TASKS:
+                    TASKS[tid]["progress_read"] = {
+                        "section_idx": idx,
+                        "section_title": sec.get("title") or "",
+                        "page": int(data.get("page") or sec.get("page") or 0),
+                        "percent": round(percent, 4),
+                        "id": rid,
+                    }
+            self._json({"ok": True, "id": rid, "percent": round(percent, 4)})
+            return
+
         m = re.match(r"^/api/note/(\d+)$", path)
         if m:
             nid = int(m.group(1))

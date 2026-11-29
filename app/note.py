@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS paper_snapshot (
     updated_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_snap_note ON paper_snapshot(note_id);
+CREATE TABLE IF NOT EXISTS reading_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id       INTEGER,
+    paper_path    TEXT DEFAULT '',
+    title         TEXT DEFAULT '',
+    section_idx   INTEGER DEFAULT 0,
+    section_title TEXT DEFAULT '',
+    page          INTEGER DEFAULT 0,
+    percent       REAL DEFAULT 0,
+    created_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rl_note ON reading_log(note_id);
+CREATE INDEX IF NOT EXISTS idx_rl_path ON reading_log(paper_path);
+CREATE INDEX IF NOT EXISTS idx_rl_day ON reading_log(created_at);
+
 CREATE TABLE IF NOT EXISTS image_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT DEFAULT '',
@@ -80,6 +95,11 @@ def _conn() -> sqlite3.Connection:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(note)")}
     if "user_note" not in cols:
         conn.execute("ALTER TABLE note ADD COLUMN user_note TEXT DEFAULT ''")
+    # 难度标注：0=未评，1~5，由 AI 先给，用户可改
+    if "difficulty" not in cols:
+        conn.execute("ALTER TABLE note ADD COLUMN difficulty INTEGER DEFAULT 0")
+    if "difficulty_note" not in cols:
+        conn.execute("ALTER TABLE note ADD COLUMN difficulty_note TEXT DEFAULT ''")
     return conn
 
 
@@ -186,6 +206,8 @@ def save(
     note_md: str,
     elements: Elements | None = None,
     term_rate: float = 1.0,
+    difficulty: int = 0,
+    difficulty_note: str = "",
 ) -> int:
     """存一条笔记，返回 id。同一篇论文多次生成会各存一条，不覆盖历史。"""
     payload = json.dumps(
@@ -193,14 +215,17 @@ def save(
     )
     with _conn() as conn:
         cur = conn.execute(
-            """INSERT INTO note (paper_path, title, note_md, elements, term_rate, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO note (paper_path, title, note_md, elements, term_rate,
+                                difficulty, difficulty_note, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 paper_path,
                 title,
                 note_md,
                 payload,
                 term_rate,
+                int(difficulty or 0),
+                difficulty_note or "",
                 datetime.now(timezone.utc).isoformat(timespec="seconds"),
             ),
         )
@@ -209,7 +234,10 @@ def save(
 
 def list_notes(paper_path: str | None = None) -> list[dict]:
     sql = """SELECT n.id, n.paper_path, n.title, n.term_rate, n.created_at,
-                    CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS has_snapshot
+                    n.difficulty, n.difficulty_note,
+                    CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS has_snapshot,
+                    (SELECT r.percent FROM reading_log r
+                      WHERE r.note_id = n.id ORDER BY r.id DESC LIMIT 1) AS read_percent
              FROM note n
              LEFT JOIN paper_snapshot s ON s.note_id = n.id"""
     args: tuple = ()
@@ -467,3 +495,141 @@ def export_markdown(note_id: int, path: str) -> str:
     with open(path, "w", encoding="utf-8") as f:
         f.write(body)
     return path
+
+
+# ---------------------------------------------------------------- 难度标注
+
+DIFFICULTY_LABELS = {1: "入门", 2: "偏易", 3: "中等", 4: "偏难", 5: "很难"}
+
+
+def set_difficulty(note_id: int, level: int, reason: str = "") -> bool:
+    """用户手动改难度。level 取 1~5，传 0 表示清除。"""
+    level = max(0, min(5, int(level or 0)))
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE note SET difficulty = ?, difficulty_note = ? WHERE id = ?",
+            (level, reason or "", note_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_difficulty_by_path(paper_path: str, level: int, reason: str = "") -> int:
+    """按 PDF 路径更新最近一条笔记的难度，返回受影响行数。"""
+    level = max(0, min(5, int(level or 0)))
+    with _conn() as conn:
+        cur = conn.execute(
+            """UPDATE note SET difficulty = ?, difficulty_note = ?
+               WHERE id = (SELECT id FROM note WHERE paper_path = ?
+                            ORDER BY id DESC LIMIT 1)""",
+            (level, reason or "", paper_path),
+        )
+        return cur.rowcount
+
+
+# ---------------------------------------------------------------- 阅读进度 / 打卡
+
+def log_progress(
+    note_id: int | None,
+    paper_path: str,
+    title: str,
+    section_idx: int,
+    section_title: str,
+    page: int,
+    percent: float,
+) -> int:
+    """记一次阅读进度。同一天同一篇重复记不重复计打卡（按日期去重统计）。"""
+    with _conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO reading_log
+               (note_id, paper_path, title, section_idx, section_title, page, percent, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                note_id,
+                paper_path or "",
+                title or "",
+                int(section_idx or 0),
+                section_title or "",
+                int(page or 0),
+                round(float(percent or 0), 4),
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            ),
+        )
+        return cur.lastrowid
+
+
+def latest_progress(note_id: int | None = None, paper_path: str = "") -> dict | None:
+    """取最近一次进度：优先按 note_id，其次按 PDF 路径。"""
+    with _conn() as conn:
+        if note_id:
+            row = conn.execute(
+                "SELECT * FROM reading_log WHERE note_id = ? ORDER BY id DESC LIMIT 1",
+                (note_id,),
+            ).fetchone()
+            if row:
+                return dict(row)
+        if paper_path:
+            row = conn.execute(
+                "SELECT * FROM reading_log WHERE paper_path = ? ORDER BY id DESC LIMIT 1",
+                (paper_path,),
+            ).fetchone()
+            if row:
+                return dict(row)
+    return None
+
+
+def checkin_stats(weeks: int = 26) -> dict:
+    """打卡日历数据：按天聚合阅读次数，附带连续天数等统计。
+
+    返回 {days: {"2026-11-29": {count, papers:[...]}}, stats:{...}, start, end}
+    """
+    from datetime import date, timedelta
+
+    today = date.today()
+    start = today - timedelta(days=today.weekday() + 7 * (weeks - 1))
+    start_iso = start.isoformat()
+
+    with _conn() as conn:
+        rows = conn.execute(
+            """SELECT substr(created_at, 1, 10) AS d, title, paper_path, percent
+               FROM reading_log WHERE substr(created_at, 1, 10) >= ?
+               ORDER BY id ASC""",
+            (start_iso,),
+        ).fetchall()
+
+    days: dict[str, dict] = {}
+    for r in rows:
+        d = r["d"]
+        item = days.setdefault(d, {"count": 0, "papers": []})
+        item["count"] += 1
+        name = (r["title"] or "").strip() or "未命名"
+        if name not in item["papers"]:
+            item["papers"].append(name)
+
+    # 连续天数：从今天往前数（今天没读就从昨天开始算）
+    streak = 0
+    cursor = today
+    if today.isoformat() not in days:
+        cursor = today - timedelta(days=1)
+    while cursor.isoformat() in days:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    month_prefix = today.strftime("%Y-%m")
+    month_days = sum(1 for d in days if d.startswith(month_prefix))
+    papers = set()
+    with _conn() as conn:
+        for r in conn.execute("SELECT DISTINCT paper_path FROM reading_log"):
+            if r["paper_path"]:
+                papers.add(r["paper_path"])
+
+    return {
+        "days": days,
+        "start": start_iso,
+        "end": today.isoformat(),
+        "stats": {
+            "streak": streak,
+            "month_days": month_days,
+            "total_days": len(days),
+            "papers": len(papers),
+        },
+    }
